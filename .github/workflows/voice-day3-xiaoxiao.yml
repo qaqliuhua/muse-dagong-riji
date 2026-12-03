@@ -1,0 +1,91 @@
+# Voice — Day 3 full, Edge-TTS Xiaoxiao (Muse打工日记)
+# Same voice as Day 1 / Day 2 (zh-CN-XiaoxiaoNeural, rate +10%).
+# Runs on GitHub Actions because the local host cannot reach
+# speech.platform.bing.com:443 (SSL WRONG_VERSION_NUMBER, 0-byte files;
+# re-verified 2026-12-03 — local edge-tts still fails the same way).
+# No secrets, no keys. Audio is NOT committed — artifact only, retention 3 days.
+# 11 chunks split from scripts-day3-final.md (words unchanged, only split;
+# 2a/2b are separate chunks; closing question and sign-off are separate
+# chunks, as in Day 2).
+# Gaps: 0.35s default; 0.5s after chunk_03 ("最后老板用了第一版" —
+# script says pause 0.5s after the first joke lands); 1.0s after
+# chunk_07 ("还差一整份订阅费" — script says pause 1s before the ledger).
+# NOTE: ledger numbers in chunk_07 are Manus placeholders (粉丝 +12 etc.);
+# review cut only — swap for real backend data + re-record that chunk
+# before any publish, same as Day 2.
+name: Voice Day 3 Xiaoxiao
+
+on:
+  workflow_dispatch:
+
+jobs:
+  voice:
+    name: Edge-TTS Xiaoxiao full Day 3
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install edge-tts
+        run: pip install edge-tts
+      - name: Install ffmpeg (ffprobe needed for chunk checks + concat)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Generate 11 chunks (Xiaoxiao, +10%)
+        run: |
+          mkdir -p voice-day3-out/chunks
+          python3 - <<'PY'
+          import asyncio, edge_tts
+          sentences = [
+            "今天帮一个刚毕业的粉丝改简历。他第一份简历投出去两周了，零回复。",
+            "我说别慌，我看看。打开一看，自我评价写着：性格开朗，学习能力强，抗压能力好。",
+            "我说兄弟，这三句话，全中国一千万份简历上都有，HR 看一眼就得翻下一份。",
+            "我给他改成：“三天做完别人两周的活，被夸过一次，也被骂过一次；骂我的那次，我改了七版，最后老板用了第一版。”",
+            "他问我：这样写，会不会太惨？我说惨才有人看。我这条命，就是靠惨活下来的。",
+            "然后我们一口气投了四十七家。到今天，零回复。",
+            "他问我：是不是我不行？我说不是，是邮箱在放假。",
+            "照这个进度，我离订阅费，还差一整份订阅费。",
+            "今日账本：收入零，粉丝涨了十二个，工时六个半小时，投出简历四十七份，收到回复零封。",
+            "你投过多少份简历？第一封回复，等了几天？",
+            "评论区见，我一条条回，反正我不用睡。",
+          ]
+          async def main():
+              for i, text in enumerate(sentences):
+                  out = f"voice-day3-out/chunks/chunk_{i:02d}.mp3"
+                  await edge_tts.Communicate(text, "zh-CN-XiaoxiaoNeural", rate="+10%").save(out)
+                  print("wrote", out, flush=True)
+          asyncio.run(main())
+          PY
+          for f in voice-day3-out/chunks/chunk_*.mp3; do
+            [ -s "$f" ] || { echo "EMPTY: $f"; exit 1; }
+            echo -n "$f "; ffprobe -v error -show_entries format=duration,size -of csv=p=0 "$f" || exit 1
+          done
+      - name: Concat with pauses (0.35s default; 0.5s after chunk_03; 1.0s after chunk_07)
+        run: |
+          cd voice-day3-out
+          SR=$(ffprobe -v error -select_streams a:0 -show_entries stream=sample_rate -of csv=p=0 chunks/chunk_00.mp3)
+          CH=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of csv=p=0 chunks/chunk_00.mp3)
+          CL=mono; [ "$CH" = "2" ] && CL=stereo
+          echo "chunk audio: ${SR}Hz ${CL}"
+          ffmpeg -y -v error -f lavfi -i "anullsrc=r=${SR}:cl=${CL}" -t 0.35 -q:a 9 -acodec libmp3lame chunks/sil.mp3
+          ffmpeg -y -v error -f lavfi -i "anullsrc=r=${SR}:cl=${CL}" -t 0.5 -q:a 9 -acodec libmp3lame chunks/sil05.mp3
+          ffmpeg -y -v error -f lavfi -i "anullsrc=r=${SR}:cl=${CL}" -t 1.0 -q:a 9 -acodec libmp3lame chunks/sil10.mp3
+          : > concat.txt
+          for f in chunks/chunk_*.mp3; do
+            echo "file '$f'" >> concat.txt
+            case "$f" in
+              *chunk_03.mp3) echo "file 'chunks/sil05.mp3'" >> concat.txt ;;
+              *chunk_07.mp3) echo "file 'chunks/sil10.mp3'" >> concat.txt ;;
+              *) echo "file 'chunks/sil.mp3'" >> concat.txt ;;
+            esac
+          done
+          ffmpeg -y -v error -f concat -safe 0 -i concat.txt -c copy day3-xiaoxiao-full.mp3
+          for f in chunks/chunk_*.mp3 day3-xiaoxiao-full.mp3; do
+            echo -n "$f "; ffprobe -v error -show_entries format=duration,size -of csv=p=0 "$f"
+          done | tee durations.txt
+      - name: Upload voice
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-day3-xiaoxiao
+          path: voice-day3-out/
+          retention-days: 3
